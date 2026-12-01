@@ -8,7 +8,8 @@
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<script>try{var t=localStorage.getItem('wa-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch(e){}</script>
+<script>try{var t=localStorage.getItem('wa-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch(e){}
+try{if(localStorage.getItem('crm-dist')==='vine'){document.documentElement.dataset.dist='vine';document.title='Vinè CRM'}}catch(e){}</script>
 <title>Wine Alchemist CRM</title>
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -404,6 +405,30 @@ section.flash>.inset{animation:flash 1.3s ease}
   .only-desktop{display:none!important}
 }
 
+
+/* ---- Vinè: palette bordeaux per distinguere a colpo d'occhio la distribuzione ---- */
+:root[data-dist=vine]{--bg:#FBF7F4; --card:#FFFFFF; --card2:#F7EFEB; --side:#3A0E19;
+  --accent:#7A1E33; --accent-tint:#F4E3E7; --fill:#F3E9E5; --sep:#EEE2DD; --border:#E2D3CE; --on-accent:#FFFFFF}
+@media (prefers-color-scheme:dark){:root[data-dist=vine]:not([data-theme=light]){--bg:#150D0F; --card:#1F1518; --card2:#291C20; --side:#0E0507;
+  --accent:#E9A6B6; --on-accent:#1A070C; --accent-tint:#3A1F27; --fill:#2C1D22; --sep:#33242A; --border:#45313A}}
+:root[data-dist=vine][data-theme=dark]{--bg:#150D0F; --card:#1F1518; --card2:#291C20; --side:#0E0507;
+  --accent:#E9A6B6; --on-accent:#1A070C; --accent-tint:#3A1F27; --fill:#2C1D22; --sep:#33242A; --border:#45313A}
+:root[data-dist=vine] #side .brand,:root[data-dist=vine] #login .brand{font-family:Georgia,"Times New Roman",serif;text-transform:none;letter-spacing:.02em;font-size:22px;font-style:italic}
+:root[data-dist=vine] #side .brand::before,:root[data-dist=vine] #login .brand::before,:root[data-dist=vine] #splash .logo{
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23F3D9DF' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M7 3h10l-.6 6a4.4 4.4 0 0 1-8.8 0z'/%3E%3Cpath d='M12 13.5V20M8.5 21h7'/%3E%3C/svg%3E");width:20px;height:20px}
+:root[data-dist=vine] #splash{background:#2A0A12}
+:root[data-dist=vine] #splash .logo{width:44px;height:44px;background-position:center;background-size:contain;background-repeat:no-repeat}
+:root[data-dist=vine] #splash .nm{font-family:Georgia,serif;font-style:italic;text-transform:none;letter-spacing:.06em;font-size:20px}
+.scelta{width:100%;max-width:420px;display:flex;flex-direction:column;gap:14px}
+.dist-card{display:flex;flex-direction:column;align-items:flex-start;gap:6px;width:100%;padding:22px 20px;border-radius:18px;
+  border:1px solid rgba(255,255,255,.16);text-align:left;color:#F6F2EA;transition:transform .15s ease}
+.dist-card:active{transform:scale(.98)}
+.dist-card .dist-nm{font-size:20px;font-weight:700;letter-spacing:.12em;text-transform:uppercase}
+.dist-card .dist-sub{font-size:13.5px;opacity:.75}
+.dist-wa{background:#161614}
+.dist-vine{background:linear-gradient(135deg,#5E1426,#3A0E19)}
+.dist-vine .dist-nm{font-family:Georgia,serif;font-style:italic;text-transform:none;letter-spacing:.02em;font-size:24px}
+#side .dist-sw{width:100%;justify-content:center;color:#F6F2EA;border-color:rgba(255,255,255,.22);background:transparent}
 </style>
 </head>
 <body>
@@ -421,6 +446,18 @@ window.WA_CONFIG = {
   mappaCentro: [45.4642, 9.19],
   cartone: 6            // passo dello stepper quantità
 };
+// Distribuzione scelta (Wine Alchemist / Vinè): stesso accesso, archivi separati nel database.
+(function () {
+  var d = 'wa'; try { d = localStorage.getItem('crm-dist') || 'wa'; } catch (e) {}
+  if (d === 'vine') {
+    Object.assign(window.WA_CONFIG, {
+      dist: 'vine', schema: 'vine', nome: 'Vinè', listino: '',
+      portoFranco: 390,                               // porto franco da 390 € (condizioni ViNè)
+      prov: { base: 15, alta: 15, gruppo: 7, soglia: 0, campioni: 0 }   // 15% clienti esterni, 7% locali del gruppo
+    });
+    var nm = document.querySelector('#splash .nm'); if (nm) nm.textContent = 'Vinè';
+  } else window.WA_CONFIG.dist = 'wa';
+})();
 </script>
 <script>
 if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
@@ -437,7 +474,7 @@ if ('serviceWorker' in navigator) addEventListener('load', () => navigator.servi
 <script src="crm_map.js?v=8"></script>
 <script src="crm_insights.js?v=9"></script>
 <script src="crm_client_form.js?v=9"></script>
-<script src="crm.js?v=55"></script>
+<script src="crm.js?v=56"></script>
 <script>
 // Diagnostica: se dopo 9 secondi l'app non è partita, dice cosa manca invece di girare a vuoto.
 (function () {
