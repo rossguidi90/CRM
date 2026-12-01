@@ -2168,6 +2168,7 @@ function pdfOrdine(o, items, cli) {
   w.document.close();
 }
 async function inviaEmailOrdine(id) {
+  if (VINE) return 'off';   // l'invio automatico è di Wine Alchemist: per Vinè si usa la mail precompilata
   try {
     const { data, error } = await sb.functions.invoke('invia-ordine', { body: { order_id: id } });
     if (!error && data?.ok) return 'ok';
@@ -2178,8 +2179,8 @@ async function inviaEmailOrdine(id) {
     return msg;
   } catch (e) { return String(e.message || e); }
 }
-const ORD_EMAIL_TO = ['ordini@winealchemist.it', 'info@winealchemist.it'];
-const ORD_WHATSAPP = '393914175784'; // Fabio
+const ORD_EMAIL_TO = VINE ? [] : ['ordini@winealchemist.it', 'info@winealchemist.it'];   // Vinè: destinatario scelto da chi invia
+const ORD_WHATSAPP = VINE ? '' : '393914175784'; // Fabio (solo Wine Alchemist)
 function mailOrdine(o, items, cli) {
   const text = testoOrdine(o, items, cli);
   const subject = `${tipoDoc(o)} ${o.numero} - ${cli.insegna || cli.ragione_sociale || ''}`;
