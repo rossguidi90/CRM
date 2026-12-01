@@ -2183,6 +2183,11 @@ async function pdfFileOrdine(o, items, cli) {
     const d = fr.contentDocument; d.open(); d.write(htmlOrdine(o, items, cli)); d.close();
     d.body.style.padding = '40px 44px';
     await Promise.all([...d.images].map(i => i.complete ? 0 : new Promise(r => { i.onload = i.onerror = r; })));
+    for (const i of [...d.images].filter(i => /\.svg/.test(i.src) && i.width)) {   // html2canvas non disegna gli SVG: li converto in PNG
+      const c = document.createElement('canvas'); c.width = i.width * 4; c.height = i.height * 4;
+      c.getContext('2d').drawImage(i, 0, 0, c.width, c.height);
+      await new Promise(r => { i.onload = i.onerror = r; i.src = c.toDataURL('image/png'); });
+    }
     await new Promise(r => setTimeout(r, 120));
     const cv = await h2c(d.body, { scale: 2, backgroundColor: '#ffffff', windowWidth: 794, useCORS: true });
     const pdf = new jsp.jsPDF({ unit: 'pt', format: 'a4' });
