@@ -226,7 +226,7 @@ const CrmClientForm = (() => {
 
   // Salvataggio: client + diff contatti
   async function save(sb, { client, contacts }, { id, prevContactIds = [] } = {}) {
-    const db = sb.schema('crm');
+    const db = sb.schema((window.WA_CONFIG && window.WA_CONFIG.schema) || 'crm');
     const { data: saved, error } = id
       ? await db.from('clients').update(client).eq('id', id).select().single()
       : await db.from('clients').insert(client).select().single();
