@@ -1,7 +1,7 @@
 /* Wine Alchemist CRM · service worker
    Online: tutto dalla rete (dati sempre freschi) e copia in cache.
    Offline o rete lentissima: l'ultima copia salvata (consultazione). */
-const VER = 'wa-crm-v1';
+const VER = 'wa-crm-v2';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './favicon.png', './icon-192.png', './apple-touch-icon.png'];
 const TIMEOUT = 7000;
 
@@ -53,12 +53,12 @@ self.addEventListener('fetch', e => {
   if (req.method === 'GET' && (url.origin === location.origin || dati ||
       url.hostname === 'cdnjs.cloudflare.com' || url.hostname === 'cdn.jsdelivr.net')) {
     // l'utente cambia solo con un nuovo login: la chiave include l'URL completo
-    e.respondWith(networkFirst(req, chiave(req.url, '__a', req.headers.get('accept') || '')));
+    e.respondWith(networkFirst(req, chiave(req.url, '__a', (req.headers.get('accept') || '') + '|' + (req.headers.get('accept-profile') || ''))));   // archivi separati (crm / vine)
     return;
   }
   if (req.method === 'POST' && url.pathname.includes('/rest/v1/rpc/')) {   // letture via funzioni (giacenze, analisi…)
     e.respondWith((async () => {
-      const key = chiave(req.url, '__b', await hashBody(req));
+      const key = chiave(req.url, '__b', (req.headers.get('content-profile') || '') + '|' + await hashBody(req));
       return networkFirst(req, key);
     })());
   }
