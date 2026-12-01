@@ -5,8 +5,11 @@ const CRM = (() => {
 
 const CFG = Object.freeze(Object.assign({
   schema: 'crm', nome: 'Wine Alchemist', zona: 'Milano', cartone: 6, mappaCentro: [45.4642, 9.19],
-  listino: 'https://winealchemist.github.io/listino/'
+  listino: 'https://winealchemist.github.io/listino/', dist: 'wa', portoFranco: 400, prov: null
 }, window.WA_CONFIG || {}));
+const VINE = CFG.dist === 'vine';
+/* distribuzioni gestite dallo stesso CRM: ognuna ha il suo schema e i suoi agenti (archivi separati) */
+const DISTS = { wa: { nome: 'Wine Alchemist', schema: 'crm' }, vine: { nome: 'Vinè', schema: 'vine' } };
 
 const CDN_SUPABASE = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js';
 let sb;   // assegnato da start(), dopo il caricamento della libreria
@@ -57,7 +60,9 @@ const prezzoBase = w => w.prezzo_listino == null ? null
 const promoFino = w => w.promo_fino ? ` fino al ${dmy(w.promo_fino)}` : '';
 const prezzoHtml = w => promoPct(w)
   ? `<s class="was">${eur(w.prezzo_listino)}</s> <span class="promo">Prezzo promo ${eur(prezzoBase(w))}</span>`
-  : promoNM(w) ? `${eur(w.prezzo_listino)} <span class="promo">Promo ${num(w.promo_n)}+${num(w.promo_m)}${promoFino(w)}</span>` : eur(w.prezzo_listino);
+  : promoNM(w) ? `${eur(w.prezzo_listino)} <span class="promo">Promo ${num(w.promo_n)}+${num(w.promo_m)}${promoFino(w)}</span>`
+  : w.prezzo_gruppo != null ? `${eur(w.prezzo_listino)} <span class="sub">· Gruppo −8% ${eur(w.prezzo_gruppo)}</span>`
+  : w._gruppo ? `${eur(w.prezzo_listino)} <span class="sub">· prezzo gruppo</span>` : eur(w.prezzo_listino);
 /* etichette timbri: default + personalizzati dal backoffice (crm.listino_config.timbri) */
 const TLBL = { nuovo: 'Nuovo ingresso', riassortimento: 'In riassortimento' };
 const tLbl = t => TLBL[t] || String(t).replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
@@ -112,11 +117,15 @@ async function boot() {
   fase('Carico il profilo…');
   const { data, error } = await timeout(
     sb.from('agents').select('*').eq('id', session.user.id).maybeSingle(), 12000, 'Il database non risponde');
+  if (VINE && (error || !data || !data.attivo)) { setDist('wa', true); return; }   // nessun accesso a Vinè: torna a Wine Alchemist
   if (error) return err(error);
   if (!data) return renderLogin('Utente senza profilo agente. Contatta l\'amministratore.');
   if (!data.attivo) return renderLogin('Profilo non ancora attivato dall\'amministratore.');
   if (data.ruolo === 'editor') { location.replace(CFG.listino + 'backoffice.html'); return; }
   S.me = data;
+  const altra = VINE ? 'wa' : 'vine';
+  S.distAlt = await haAccesso(DISTS[altra].schema, session) ? altra : null;
+  if (S.distAlt && !sceltaFatta()) return renderScelta();
   sb.from('listino_config').select('timbri').eq('id', 1).maybeSingle()
     .then(({ data: lc }) => (lc?.timbri || []).forEach(t => { if (t?.k) TLBL[t.k] = t.l; }), () => {});
   const { data: ags } = await sb.from('agents').select('id, nome, colore, ruolo, attivo, provvigioni, dettaglio_visibile_a');
@@ -130,6 +139,37 @@ async function boot() {
   sb.from('feed').select('id', { count: 'exact', head: true }).gt('created_at', new Date(feedSeen()).toISOString())
     .then(({ count }) => { if (S.view !== 'home' && count) feedBadge(count); }, () => {});
 }
+
+/* ---------- scelta distribuzione ---------- */
+const sceltaFatta = () => { try { return sessionStorage.getItem('crm-dist-scelta') === '1'; } catch (e) { return true; } };
+function setDist(d, silenzioso) {
+  try { localStorage.setItem('crm-dist', d); sessionStorage.setItem('crm-dist-scelta', '1'); } catch (e) {}
+  if (d === CFG.dist && !silenzioso) { boot(); return; }
+  location.hash = '#/home'; location.reload();
+}
+async function haAccesso(schema, session) {
+  try {
+    const r = await timeout(fetch(CFG.supabaseUrl + '/rest/v1/agents?select=id&attivo=eq.true&id=eq.' + encodeURIComponent(session.user.id), {
+      headers: { apikey: CFG.supabaseKey, Authorization: 'Bearer ' + session.access_token, 'Accept-Profile': schema } }), 8000, 'accesso');
+    if (!r.ok) return false;
+    const j = await r.json();
+    return Array.isArray(j) && j.length > 0;
+  } catch (e) { return false; }
+}
+function renderScelta() {
+  window.CRM_AVVIATO = true; hideSplash();
+  document.title = 'CRM · scegli la distribuzione';
+  $('#root').innerHTML = `<div id="login"><div class="scelta">
+    <div class="sub" style="color:#F6F2EA;opacity:.8;text-align:center;margin-bottom:4px">Ciao ${esc(S.me.nome.split(' ')[0])}, con chi lavori adesso?</div>
+    ${Object.entries(DISTS).map(([k, d]) => `<button type="button" class="dist-card dist-${k}" data-dist="${k}">
+      <span class="dist-nm">${esc(d.nome)}</span>
+      <span class="dist-sub">${k === 'vine' ? 'Listino ViNè · Milano e locali del gruppo' : 'Catalogo Wine Alchemist'}</span></button>`).join('')}
+    <div class="sub" style="color:#F6F2EA;opacity:.6;text-align:center">Clienti, ordini, listini e provvigioni restano separati. Puoi cambiare in ogni momento dal menu.</div>
+  </div></div>`;
+  document.querySelectorAll('[data-dist]').forEach(b => b.addEventListener('click', () => setDist(b.dataset.dist)));
+}
+const distBtn = (cls = '') => S.distAlt ? `<button class="btn line sm dist-sw ${cls}" type="button" data-dist-sw="${S.distAlt}" title="Passa a ${esc(DISTS[S.distAlt].nome)}">⇄ ${esc(DISTS[S.distAlt].nome)}</button>` : '';
+document.addEventListener('click', e => { const b = e.target.closest('[data-dist-sw]'); if (b) setDist(b.dataset.distSw); });
 
 function renderLogin(msg) {
   window.CRM_AVVIATO = true; hideSplash();
@@ -179,6 +219,7 @@ function renderShell() {
   $('#root').innerHTML = `<div id="app">
     <aside id="side">
       <div class="brand">${esc(CFG.nome)}</div>
+      ${S.distAlt ? `<div style="padding:10px 10px 0">${distBtn('dist-side')}</div>` : ''}
       <nav>${NAV.filter(n => n[0] !== 'provvigioni' || vedeProv()).map(([k, l, h]) =>
         `<a href="${h}" data-nav="${k}">${svg(k, 18)}<span>${l}</span><span class="n" data-n="${k}"></span></a>`).join('')}</nav>
       ${temaBtn()}
@@ -194,7 +235,11 @@ function renderShell() {
       `<a href="${h}" data-nav="${k}">${svg(k, 25)}<span>${l}</span></a>`).join('')}</nav>
   </div>`;
   document.addEventListener('click', e => { if (e.target.id === 'out2') $('#out').click(); });
-  $('#out').addEventListener('click', () => go(async () => { await sb.auth.signOut(); location.hash = ''; renderLogin(); }));
+  $('#out').addEventListener('click', () => go(async () => {
+    await sb.auth.signOut();
+    try { localStorage.removeItem('crm-dist'); sessionStorage.removeItem('crm-dist-scelta'); } catch (e) {}
+    location.hash = ''; if (VINE) location.reload(); else renderLogin();
+  }));
 }
 const isAdmin = () => S.me?.ruolo === 'admin';
 function hideSplash() {
@@ -289,7 +334,7 @@ addRoute('home', async () => {
   paint(`
     <div class="bar"><div><div class="sub">${esc(new Date().toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' }))}</div>
       <h1>Ciao, ${esc(S.me.nome.split(' ')[0])}</h1></div><span style="flex:1"></span>
-      <span class="hide-desktop" style="display:flex;gap:8px">${temaBtn()}<button class="btn line sm" id="out2">Esci</button></span></div>
+      <span class="hide-desktop" style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">${distBtn()}${temaBtn()}<button class="btn line sm" id="out2">Esci</button></span></div>
     <div class="kpis">
       ${kpi('Fatturato mese', eur(t.fatturato || 0), `${t.ordini || 0} ordini confermati`, '', spark)}
       ${kpi('In attesa', String(attesa), 'ordini inviati da confermare', attesa ? 'orange' : '')}
@@ -319,7 +364,7 @@ addRoute('home', async () => {
 
 /* ---------- Attività del team (crm.feed, alimentata da trigger) ---------- */
 const FEED_VIS = 8;
-const feedKey = () => 'wa-feed-seen-' + S.me.id;
+const feedKey = () => 'wa-feed-seen-' + (VINE ? 'vine-' : '') + S.me.id;
 const feedSeen = () => { try { return +localStorage.getItem(feedKey()) || Date.now(); } catch (e) { return Date.now(); } };
 const quando = d => { const m = Math.round((Date.now() - new Date(d)) / 6e4);
   if (m < 1) return 'ora'; if (m < 60) return m + ' min fa'; if (m < 24 * 60 && new Date(d).getDate() === new Date().getDate()) return Math.round(m / 60) + ' h fa';
@@ -1043,8 +1088,9 @@ addRoute('mappa', async () => {
 });
 
 /* ---------- Catalogo ---------- */
-const TIPI = ['rosso', 'bianco', 'rosato', 'bollicine', 'champagne', 'macerato', 'rifermentato', 'accessorio'];
-const TIPO_COL = { rosso: '#9B1B30', bianco: '#B8A12A', rosato: '#E07A93', bollicine: '#2F7FC1', champagne: '#C08A1E',
+const TIPI = ['rosso', 'bianco', 'rosato', 'bollicine', 'champagne', 'macerato', 'rifermentato', 'accessorio']
+  .concat(VINE ? ['passito', 'distillato', 'succo', 'olio'] : []);
+const TIPO_COL = { passito: '#B5651D', distillato: '#7A5C3E', succo: '#6E9E3A', olio: '#7C8B2E', rosso: '#9B1B30', bianco: '#B8A12A', rosato: '#E07A93', bollicine: '#2F7FC1', champagne: '#C08A1E',
   macerato: '#D2691E', rifermentato: '#2A9D8F', accessorio: '#8A8A85' };
 const tcol = t => TIPO_COL[t] || '#8A8A85';
 const tipoTag = w => w.tipologia ? `<span class="tipo" style="--tp:${tcol(w.tipologia)}">${esc(w.tipologia)}</span>` : '';
@@ -1191,7 +1237,8 @@ addRoute('catalogo', async () => {
   };
 
   paint(`<div class="bar"><h1>Catalogo</h1><span style="flex:1"></span>
-      ${isAdmin() ? `<a class="btn line sm" href="${esc(CFG.listino)}backoffice.html" target="_blank" rel="noopener">Backoffice listino</a>` : ''}
+      ${VINE ? `<button class="btn line sm" id="condBtn">Condizioni ViNè</button>` : ''}
+      ${isAdmin() && CFG.listino ? `<a class="btn line sm" href="${esc(CFG.listino)}backoffice.html" target="_blank" rel="noopener">Backoffice listino</a>` : ''}
       ${canScheda() ? `<button class="btn line sm" id="prodBtn">Produttori</button>` : ''}
       ${isAdmin() ? `<button class="btn line sm" id="imp">Importa CSV</button>
         <input type="file" id="file" accept=".csv,text/csv" class="hide">` : ''}</div>
@@ -1233,6 +1280,13 @@ addRoute('catalogo', async () => {
     const w = wines.find(x => x.id === b.dataset.w);
     schedaVino(w, ST[w.id], () => { disegna(); });
   });
+  const cb = $('#condBtn');
+  if (cb) cb.addEventListener('click', () => go(async () => {
+    const { data: lc } = await sb.from('listino_config').select('condizioni').eq('id', 1).maybeSingle();
+    const m = modal(`<div class="bar"><h2>Condizioni ViNè</h2><span style="flex:1"></span><button class="btn line sm" data-x>Chiudi</button></div>
+      <div class="card" style="white-space:pre-wrap;font-size:14px;line-height:1.5">${esc(lc?.condizioni || 'Nessuna condizione registrata.')}</div>`);
+    m.querySelector('[data-x]').addEventListener('click', () => m.remove());
+  }));
   $('#prodBtn')?.addEventListener('click', () => editorProduttori((wines || []).filter(w => w.tipologia !== 'accessorio').map(w => w.produttore)));
   if (isAdmin()) {
     $('#imp').addEventListener('click', () => $('#file').click());
@@ -1475,6 +1529,8 @@ addRoute('ordine', async (id, extra) => {
   ]);
   if (error) throw error;
   const cli = S.clients.find(c => c.id === o.client_id) || {};
+  const wsD = !VINE ? ws : (ws || []).filter(w => !w.solo_gruppo || cli.gruppo)
+    .map(w => cli.gruppo && w.prezzo_gruppo != null ? { ...w, prezzo_listino: w.prezzo_gruppo, prezzo_gruppo: null, _gruppo: true } : w);
   const { data: storia } = await sb.from('order_items')
     .select('wine_id, qty, qty_omaggio, prezzo_unitario, sconto_pct, orders!inner(id, client_id, stato, numero, created_at, inviato_at)')
     .eq('orders.client_id', o.client_id).neq('orders.stato', 'annullato').neq('orders.stato', 'bozza').neq('order_id', id);
@@ -1483,7 +1539,7 @@ addRoute('ordine', async (id, extra) => {
     if (!ultimo[i.wine_id] || d > ultimo[i.wine_id].d) ultimo[i.wine_id] = { ...i, d }; });
   const ST = Object.fromEntries((stock || []).map(s => [s.wine_id, s]));
   const fz = w => !w.vendibile_milano;
-  const catalogo = ordinaCat((ws || []).filter(w => ST[w.id]?.vendibile ||
+  const catalogo = ordinaCat((wsD || []).filter(w => ST[w.id]?.vendibile ||
     (fz(w) && !w.archiviato && w.prezzo_listino != null && w.disponibilita !== 'esaurito')));
   const arrivo = w => items.get(w.id)?.in_arrivo ?? w.disponibilita === 'in_arrivo';
   const items = new Map((rows || []).map(i => [i.wine_id, i]));
@@ -1663,7 +1719,7 @@ addRoute('ordine', async (id, extra) => {
           <input class="q" data-qty="${w.id}" type="number" min="0" step="1" inputmode="numeric" value="${q}" aria-label="Quantità"></span>`
           : `<span class="mono">${q} bt</span>`}
       </div>
-      ${editabile ? `<div class="cart-opts">
+      ${editabile && !VINE ? `<div class="cart-opts">
         <label>Sconto <input class="num-in" type="number" min="0" max="100" step="0.5" inputmode="decimal" data-rsc="${w.id}" value="${sc}" ${bloccato ? 'disabled title="Referenza non scontabile"' : ''}> %</label>
         <label>Omaggio <input class="num-in" type="number" min="0" max="${q}" step="1" inputmode="numeric" data-rom="${w.id}" value="${om}" ${bloccato ? 'disabled' : ''}> bt</label>
       </div>` : ''}
@@ -1687,17 +1743,18 @@ addRoute('ordine', async (id, extra) => {
       || (isViewer() && ['inviato', 'confermato'].includes(o.stato)));
     const franco = !!o.franco_arrivo_concesso;
     // kv() escapa il valore: qui serve markup (avviso / interruttore), quindi la riga è costruita a mano con i soli valori escapati.
-    const kvArr = arrLoc > 0 ? `<div class="row"><label for="oFrancoArr" style="flex-shrink:1;min-width:0">Seconda spedizione (in arrivo)${arrLoc < 400 || franco ? `<br><span class="sub">${franco
+    const kvArr = arrLoc > 0 ? `<div class="row"><label for="oFrancoArr" style="flex-shrink:1;min-width:0">Seconda spedizione (in arrivo)${arrLoc < CFG.portoFranco || franco ? `<br><span class="sub">${franco
         ? '<span style="color:var(--green)">Porto franco concesso</span>'
-        : `<span style="color:var(--red)">sotto i ${esc(eur(400))}: trasporto a carico del cliente</span>`}</span>` : ''}</label>
+        : `<span style="color:var(--red)">sotto i ${esc(eur(CFG.portoFranco))}: trasporto a carico del cliente</span>`}</span>` : ''}</label>
       <span style="margin-left:auto;display:flex;align-items:center;gap:8px;flex-shrink:0"><span class="v mono">${esc(eur(arrLoc))}</span>
-      ${(arrLoc < 400 || franco) && puoFranco ? `<input id="oFrancoArr" type="checkbox" class="sw" title="Porto franco concesso sulla seconda spedizione" ${franco ? 'checked' : ''}>` : ''}</span></div>` : '';
+      ${(arrLoc < CFG.portoFranco || franco) && puoFranco ? `<input id="oFrancoArr" type="checkbox" class="sw" title="Porto franco concesso sulla seconda spedizione" ${franco ? 'checked' : ''}>` : ''}</span></div>` : '';
     const riep = f.dirty ? `${kv('Imponibile (provvisorio)', eur(impLoc))}${kvArr}
           <div class="row"><label>Totale</label><span class="v sub">aggiornamento…</span></div>` : `          ${scontiTot > 0.004 ? kv('Totale listino', eur(lordoTot)) + kv('Sconti e omaggi', '− ' + eur(scontiTot)) : ''}
           ${kv('Imponibile', eur(o.imponibile))}${kvArr}
+          ${num(o.sconto_volume) ? kv('Sconto ordine sopra 3.000 € (5%)', '− ' + eur(o.sconto_volume)) : ''}
           ${o.sconto_pagamento ? kv('Sconto pagamento anticipato', '− ' + eur(o.sconto_pagamento)) : ''}
           ${o.omaggio_bt ? kv('Sconto merce', `${o.omaggio_bt} bt omaggio · ${esc(items.get(o.omaggio_wine_id)?.wine_label || '')}`) : ''}
-          ${kv('Trasporto', o.porto_franco ? 'Porto franco' : arrLoc > 0 ? `Trasporto a carico del cliente (ogni spedizione deve superare ${eur(400)})` : `Sotto i ${eur(400)}: trasporto a carico del cliente`)}
+          ${kv('Trasporto', o.porto_franco ? 'Porto franco' : arrLoc > 0 ? `Trasporto a carico del cliente (ogni spedizione deve superare ${eur(CFG.portoFranco)})` : `Sotto i ${eur(CFG.portoFranco)}: trasporto a carico del cliente`)}
           <div class="row"><label>Totale</label><span class="v mono" style="font-size:19px;font-weight:700;color:var(--fg)">${eur(o.totale)}</span></div>
 `;
     const azioni = [];
@@ -1755,10 +1812,11 @@ addRoute('ordine', async (id, extra) => {
           ${isRiba(o.pagamento) ? `<div class="row"><label for="oIban">IBAN cliente${o.iban && !ibanOk(o.iban) ? '<br><span class="sub" style="color:var(--red)">IBAN non valido</span>' : !o.iban ? '<br><span class="sub" style="color:var(--orange)">Obbligatorio per Ri.Ba.</span>' : ''}</label>
             <input id="oIban" type="text" class="mono" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="42"
               placeholder="IT00 X000 0000 0000 0000 0000 000" value="${esc(ibanFmt(o.iban))}" ${editabile ? '' : 'disabled'} style="flex:1;min-width:0;max-width:320px;margin-left:auto;text-transform:uppercase"></div>` : ''}
-          <div class="row"><label for="scontoCli">Sconto cliente</label>
+          ${VINE ? `<div class="row"><label>Listino</label><span class="v">${cli.gruppo ? 'Locale del gruppo · Gruppo −8%' : 'Listino Milano'}</span></div>`
+          : `<div class="row"><label for="scontoCli">Sconto cliente</label>
             ${editabile
               ? `<input id="scontoCli" type="number" min="0" max="100" step="0.5" inputmode="decimal" class="num-in" value="${f.sconto || 0}"> %`
-              : `<span class="v mono">${f.sconto ? f.sconto + '%' : '—'}</span>`}</div>
+              : `<span class="v mono">${f.sconto ? f.sconto + '%' : '—'}</span>`}</div>`}
           ${o.omaggio_possibile > 0 || o.applica_omaggio ? `<div class="row"><label for="oProm">Promo ${o.omaggio_possibile || ''} bt in omaggio
               ${o.applica_omaggio ? `<br><span class="sub" style="color:var(--green)">${o.omaggio_bt} bt di ${esc(catalogo.find(w => w.id === o.omaggio_wine_id)?.nome || '')}</span>` : ''}
               ${o.applica_omaggio && !o.omaggio_possibile ? '<br><span class="sub" style="color:var(--orange)">L\'ordine è sceso sotto la soglia: togli l\'omaggio</span>' : ''}</label>
@@ -2036,6 +2094,7 @@ function testoOrdine(o, items, cli) {
     o.sconto_cliente_pct ? `Sconto cliente: ${num(o.sconto_cliente_pct)}%` : '',
     '—',
     `Imponibile: ${eur(o.imponibile)}`,
+    num(o.sconto_volume) ? `Sconto ordine sopra 3.000 € (5%): − ${eur(o.sconto_volume)}` : '',
     o.sconto_pagamento ? `Sconto anticipato: − ${eur(o.sconto_pagamento)}` : '',
     o.omaggio_bt ? `Sconto merce: ${o.omaggio_bt} bt in omaggio` : '',
     `Totale (iva escl.): ${eur(o.totale)}`,
@@ -2097,6 +2156,7 @@ function pdfOrdine(o, items, cli) {
   <div class="tot">
     ${lordo - num(o.imponibile) > 0.004 ? `<div><span>Totale listino</span><span>${eur(lordo)}</span></div><div><span>Sconti e omaggi</span><span>− ${eur(lordo - num(o.imponibile))}</span></div>` : ''}
     <div><span>Imponibile</span><span>${eur(o.imponibile)}</span></div>
+    ${num(o.sconto_volume) ? `<div><span>Sconto ordine sopra 3.000 € (5%)</span><span>− ${eur(o.sconto_volume)}</span></div>` : ''}
     ${o.sconto_pagamento ? `<div><span>Sconto pagamento anticipato</span><span>− ${eur(o.sconto_pagamento)}</span></div>` : ''}
     ${o.omaggio_bt ? `<div><span>Omaggio</span><span>${o.omaggio_bt} bt</span></div>` : ''}
     <div class="big"><span>Totale IVA esclusa</span><span>${eur(o.totale)}</span></div>
@@ -2240,7 +2300,7 @@ async function scaricaBackup() {
 }
 
 /* ---------- Provvigioni ---------- */
-const PROV = { base: 10, alta: 12, gruppo: 5, soglia: 70000, campioni: 300, scontoCampioni: 25 };
+const PROV = Object.assign({ base: 10, alta: 12, gruppo: 5, soglia: 70000, campioni: 300, scontoCampioni: 25 }, CFG.prov || {});
 addRoute('provvigioni', async () => {
   if (!vedeProv()) { paint('<div class="empty">Pagina non disponibile per il tuo profilo.</div>'); return; }
   await ensureClients();
@@ -2263,7 +2323,7 @@ addRoute('provvigioni', async () => {
   const [{ data: sPrec }, { data: sCur }] = await Promise.all([
     sb.rpc('fatturato_soglia', { p_anno: anno - 1 }), sb.rpc('fatturato_soglia', { p_anno: anno })]);
   const fattPrec = num(sPrec), fattSoglia = num(sCur);   // fatturato congiunto di chi ha le provvigioni, gruppo incluso
-  const pct = fattPrec >= PROV.soglia ? PROV.alta : PROV.base;
+  const pct = PROV.soglia && fattPrec >= PROV.soglia ? PROV.alta : PROV.base;
   const isCamp = o => o.tipo === 'campionatura';
   const campOrd = (ords || []).filter(o => y(o) === anno && isCamp(o));
   const cur = (ords || []).filter(o => y(o) === anno && !isCamp(o)).map(o => {
@@ -2299,17 +2359,20 @@ addRoute('provvigioni', async () => {
       ${kpi('Ricevute', eur(sum(liq, 'prov')), `${liq.length} ordini · liquidate da ${CFG.nome}`, liq.length ? 'green' : '')}
       ${kpi('Da ricevere', eur(sum(daLiq, 'prov')), `${daLiq.length} ordini pagati dal cliente`, daLiq.length ? 'blue' : '')}
       ${kpi('In attesa', eur(provAtt), [daIncassare ? `${daIncassare} da incassare` : '', daConfermare ? `${daConfermare} da confermare` : ''].filter(Boolean).join(' · ') || 'nessun ordine', att.length ? 'orange' : '')}
-      ${kpi('Aliquota catalogo ' + anno, pct + '%', `${anno - 1} insieme: ${eur(fattPrec)}`)}
+      ${PROV.soglia ? kpi('Aliquota catalogo ' + anno, pct + '%', `${anno - 1} insieme: ${eur(fattPrec)}`)
+        : kpi('Aliquote', `${PROV.base}% · ${PROV.gruppo}%`, `clienti esterni · locali del gruppo`)}
     </div>
-    <div class="group"><h3>Verso il ${PROV.alta}% nel ${anno + 1}</h3><div class="card">
+    ${PROV.soglia ? `<div class="group"><h3>Verso il ${PROV.alta}% nel ${anno + 1}</h3><div class="card">
       <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap">
         <span><b class="mono" style="font-size:20px">${eur(fattSoglia)}</b> <span class="sub">di ${eur(PROV.soglia)} · fatturato catalogo ${anno} di ${esc(Object.values(S.agents).filter(a => a.provvigioni).map(a => a.nome).join(' e '))} insieme</span></span>
         <span class="sub">${fattSoglia >= PROV.soglia ? `✓ Soglia superata: nel ${anno + 1} provvigioni al ${PROV.alta}%` : `Mancano ${eur(PROV.soglia - fattSoglia)}`}</span></div>
       <div class="meter"><i style="width:${perc(fattSoglia / PROV.soglia)}%"></i></div>
       <div class="sub" style="margin-top:6px">${insieme ? 'Ordini di ' : 'Di cui ordini di '}${esc(chi)}: ${eur(fattCat + fattGr)}${fattGr ? ` (gruppo ${eur(fattGr)})` : ''}</div>
       <div class="sub" style="margin-top:8px">Se il fatturato annuo complessivo supera ${eur(PROV.soglia)}, l'anno successivo la provvigione sul catalogo sale al ${PROV.alta}%; se scende sotto, torna al ${PROV.base}%. Gli ordini dei ristoranti del gruppo hanno provvigione al ${PROV.gruppo}% ma contano per la soglia.</div>
-    </div></div>
-    <div class="group"><h3>Campionatura ${anno}</h3><div class="card">
+    </div></div>` : `<div class="group"><h3>Fatturato ${anno}</h3><div class="card">
+      <span><b class="mono" style="font-size:20px">${eur(fattCat + fattGr)}</b> <span class="sub">${insieme ? 'ordini di ' : ''}${esc(chi)} · clienti esterni ${eur(fattCat)} al ${PROV.base}% · locali del gruppo ${eur(fattGr)} al ${PROV.gruppo}%</span></span>
+    </div></div>`}
+    ${PROV.campioni ? `<div class="group"><h3>Campionatura ${anno}</h3><div class="card">
       <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap">
         <span><b class="mono" style="font-size:20px">${eur(campioni)}</b> <span class="sub">usati di ${eur(budget)}</span></span>
         <span class="sub" style="${campioni > budget ? 'color:var(--orange)' : ''}">${campioni > budget
@@ -2321,7 +2384,7 @@ addRoute('provvigioni', async () => {
         <span style="flex:1;min-width:0"><span class="ttl" style="font-size:14px">${esc(i.wine_label || '')}</span><br>
           <span class="sub">${dmy(dOrd(o))} · ${esc(nomeCli(o.client_id))} · ${esc(o.numero)}${om ? ' · omaggio in ordine' : ''}${insieme ? ' · ' + esc(S.agents[o.agent_id]?.nome || '') : ''}</span></span>
         <span class="mono">${i.qty} bt${v ? ' · ' + eur(v) : ''}</span></div></a>`).join('')}</div>` : ''}
-    </div></div>
+    </div></div>` : ''}
     <div class="group"><h3>Andamento mensile</h3><div class="card">
       <div class="spark" style="height:90px;gap:6px">${mesi.map(x => `<i class="${x.m === new Date().getMonth() && anno === new Date().getFullYear() ? 'cur' : ''}"
         style="height:${Math.max(4, Math.round(x.prov / maxP * 100))}%" title="${new Date(anno, x.m).toLocaleDateString('it-IT', { month: 'long' })}: ${eur(x.prov)} su ${eur(x.fatt)}"></i>`).join('')}</div>
@@ -2337,7 +2400,7 @@ addRoute('provvigioni', async () => {
         ${canLiq && maturata(o) ? `<button class="btn line sm" data-liq="${o.id}" data-v="${o.provvigione_pagata_at ? 0 : 1}" title="${o.provvigione_pagata_at ? 'Annulla: provvigione non ancora ricevuta' : 'Segna provvigione ricevuta'}">${o.provvigione_pagata_at ? '↺' : '✓'}</button>` : ''}</div></a>`).join('')
         || '<div class="empty">Nessun ordine inviato in questo anno.</div>'}
     </div></div>
-    <div class="empty" style="padding:12px 4px">«Ricevuta» indica che ${esc(CFG.nome)} ha liquidato la provvigione. La provvigione spetta quando l'ordine è pagato dal cliente: subito per il pagamento anticipato, per Bonifico e Ri.Ba. quando l'ordine viene segnato «pagato». Calcolo sul netto dell'ordine: dopo sconti di riga, sconto cliente e sconto pagamento anticipato; IVA e trasporto esclusi. Le bottiglie in omaggio non generano provvigione.</div>`);
+    ${VINE ? `<div class="empty" style="padding:12px 4px">Condizioni ViNè × Growing Liquids: provvigione del ${PROV.base}% per i clienti esterni al gruppo e del ${PROV.gruppo}% per i locali del gruppo, calcolata sull'imponibile in fattura, cioè al netto degli sconti riconosciuti al cliente. La provvigione matura solo a incasso avvenuto: ViNè fattura al cliente, Growing Liquids emette fattura di provvigione a ViNè dopo l'incasso. «Ricevuta» indica che ViNè ha liquidato la provvigione.</div>` : `<div class="empty" style="padding:12px 4px">«Ricevuta» indica che ${esc(CFG.nome)} ha liquidato la provvigione. La provvigione spetta quando l'ordine è pagato dal cliente: subito per il pagamento anticipato, per Bonifico e Ri.Ba. quando l'ordine viene segnato «pagato». Calcolo sul netto dell'ordine: dopo sconti di riga, sconto cliente e sconto pagamento anticipato; IVA e trasporto esclusi. Le bottiglie in omaggio non generano provvigione.</div>`}`);
   $('#pAnno').addEventListener('change', e => { S.provAnno = +e.target.value; route(); });
   document.querySelectorAll('[data-pag]').forEach(b => b.addEventListener('click', () => { S.provAgente = b.dataset.pag; route(); }));
   const liquida = (idsOrd, v) => go(async () => {
