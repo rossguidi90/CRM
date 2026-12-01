@@ -56,7 +56,7 @@ const CrmMap = (() => {
     const todo = clients.filter(c => c.lat == null && c.indirizzo);
     for (const [i, c] of todo.entries()) {
       const p = await geocode(c).catch(() => null);
-      if (p) await sb.schema('crm').from('clients').update(p).eq('id', c.id);
+      if (p) await sb.schema((window.WA_CONFIG && window.WA_CONFIG.schema) || 'crm').from('clients').update(p).eq('id', c.id);
       onProgress?.(i + 1, todo.length);
     }
   }
@@ -96,6 +96,6 @@ const CrmMap = (() => {
   }
 
   // onMove consigliato:
-  // (c, ll) => sb.schema('crm').from('clients').update({ lat: ll.lat, lng: ll.lng, geo_manual: true }).eq('id', c.id)
+  // (c, ll) => sb.schema((window.WA_CONFIG && window.WA_CONFIG.schema) || 'crm').from('clients').update({ lat: ll.lat, lng: ll.lng, geo_manual: true }).eq('id', c.id)
   return { STATUS, geocode, geoPatch, geocodeMissing, create, render };
 })();
