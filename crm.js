@@ -2110,6 +2110,10 @@ function testoOrdine(o, items, cli) {
 function pdfOrdine(o, items, cli) {
   const w = window.open('', '_blank');
   if (!w) return toast('Consenti i popup per generare il PDF');
+  w.document.write(htmlOrdine(o, items, cli).replace('</body>', '<script>window.onload=()=>setTimeout(()=>window.print(),250)<\/script></body>'));
+  w.document.close();
+}
+function htmlOrdine(o, items, cli) {
   const ag = S.agents[o.agent_id], D = datiCli(o, cli);
   const righe = items.map(i => {
     const paid = i.qty - (i.qty_omaggio || 0), net = paid * num(i.prezzo_unitario) * (1 - num(i.sconto_pct) / 100);
@@ -2117,7 +2121,7 @@ function pdfOrdine(o, items, cli) {
       <td class="r">${eur(i.prezzo_unitario)}</td><td class="r">${num(i.sconto_pct) ? num(i.sconto_pct) + '%' : '—'}</td><td class="r">${eur(net)}</td></tr>`;
   }).join('');
   const lordo = items.reduce((a, i) => a + i.qty * num(i.prezzo_unitario), 0);
-  w.document.write(`<!doctype html><html lang="it"><head><meta charset="utf-8"><title>${tipoDoc(o)} ${esc(o.numero)}</title>
+  return `<!doctype html><html lang="it"><head><meta charset="utf-8"><title>${tipoDoc(o)} ${esc(o.numero)}</title>
   <style>
     @page{size:A4;margin:16mm}*{box-sizing:border-box}
     body{font:12px/1.45 -apple-system,"Helvetica Neue",Arial,sans-serif;color:#161614;margin:0}
@@ -2133,7 +2137,7 @@ function pdfOrdine(o, items, cli) {
     .note{margin-top:22px;padding:10px 12px;background:#F4F4EF;border-radius:4px}
     footer{margin-top:30px;font-size:10px;color:#6B6B66}
   </style></head><body>
-  <header><div><div class="brand">${esc(CFG.nome.toUpperCase())}</div><div class="muted">${o.tipo && o.tipo !== 'ordine' ? tipoDoc(o) : 'Conferma d\'ordine'}</div></div>
+  <header><div>${VINE ? `<img src="${new URL('vine-logo.svg', location.href).href}" alt="Vinè" style="height:52px;display:block;margin-bottom:6px">` : `<div class="brand">${esc(CFG.nome.toUpperCase())}</div>`}<div class="muted">${o.tipo && o.tipo !== 'ordine' ? tipoDoc(o) : 'Conferma d\'ordine'}</div></div>
     <div style="text-align:right"><h1>${esc(o.numero)}</h1><div class="muted">${dmy(o.inviato_at || o.created_at)} · ${esc(lbl(o.stato))}</div>${o.scade_at && o.stato === 'inviato' ? `<div class="muted">Valida fino al ${dmy(o.scade_at)}</div>` : ''}</div></header>
   <div class="grid">
     <div class="box"><h3>Fatturazione</h3><strong>${esc(D.ragione_sociale || D.insegna || '')}</strong>
@@ -2164,8 +2168,55 @@ function pdfOrdine(o, items, cli) {
   ${items.some(i => i.in_arrivo) ? `<div class="note"><strong>Referenze in arrivo:</strong> le righe segnate [IN ARRIVO] vengono spedite separatamente appena disponibili (${eur(items.filter(i => i.in_arrivo).reduce((a, i) => a + (i.qty - (i.qty_omaggio || 0)) * num(i.prezzo_unitario) * (1 - num(i.sconto_pct) / 100), 0))}).</div>` : ''}
   ${o.note ? `<div class="note"><strong>Note:</strong> ${esc(o.note)}</div>` : ''}
   <footer>Documento generato dal CRM ${esc(CFG.nome)} · prezzi IVA esclusa</footer>
-  <script>window.onload=()=>setTimeout(()=>window.print(),250)<\/script></body></html>`);
-  w.document.close();
+  </body></html>`;
+}
+/* PDF vero (file) dell'ordine, per allegarlo alla mail: stessa impaginazione della stampa */
+const caricaLib = (glob, src) => window[glob] ? Promise.resolve(window[glob]) : timeout(loadScript(src), 20000, 'Libreria PDF non caricata').then(() => window[glob]);
+async function pdfFileOrdine(o, items, cli) {
+  const [h2c, jsp] = await Promise.all([
+    caricaLib('html2canvas', 'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js'),
+    caricaLib('jspdf', 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js')]);
+  const fr = document.createElement('iframe');
+  fr.style.cssText = 'position:fixed;left:-10000px;top:0;width:794px;height:1123px;border:0';
+  document.body.appendChild(fr);
+  try {
+    const d = fr.contentDocument; d.open(); d.write(htmlOrdine(o, items, cli)); d.close();
+    d.body.style.padding = '40px 44px';
+    await Promise.all([...d.images].map(i => i.complete ? 0 : new Promise(r => { i.onload = i.onerror = r; })));
+    await new Promise(r => setTimeout(r, 120));
+    const cv = await h2c(d.body, { scale: 2, backgroundColor: '#ffffff', windowWidth: 794, useCORS: true });
+    const pdf = new jsp.jsPDF({ unit: 'pt', format: 'a4' });
+    const W = pdf.internal.pageSize.getWidth(), H = pdf.internal.pageSize.getHeight();
+    const pagePx = Math.floor(cv.width * H / W);
+    for (let y = 0, n = 0; y < cv.height; y += pagePx, n++) {
+      const c = document.createElement('canvas'); c.width = cv.width; c.height = Math.min(pagePx, cv.height - y);
+      const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(cv, 0, -y);
+      if (n) pdf.addPage();
+      pdf.addImage(c.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, W, c.height * W / c.width);
+    }
+    const nome = `${tipoDoc(o)} ${o.numero} - ${(cli.insegna || cli.ragione_sociale || '').replace(/[\\/:*?"<>|]/g, '')}.pdf`;
+    return new File([pdf.output('blob')], nome, { type: 'application/pdf' });
+  } finally { fr.remove(); }
+}
+async function mailOrdineConPdf(o, items, cli) {
+  toast('Preparo il PDF dell\'ordine…');
+  const file = await pdfFileOrdine(o, items, cli);
+  const nomeCl = cli.insegna || cli.ragione_sociale || '';
+  const subject = `${tipoDoc(o)} ${o.numero} - ${nomeCl}`;
+  const body = `Buongiorno,\n\nin allegato ${tipoDoc(o).toLowerCase()} ${o.numero} per ${nomeCl} (totale IVA esclusa ${eur(o.totale)}).\n\nGrazie,\n${S.me.nome}`;
+  const mobile = /Android|iPhone|iPad|iPod|Mobi/i.test(navigator.userAgent);
+  if (mobile && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.clipboard?.writeText(ORD_EMAIL_TO.join(', ')); } catch (e) {}
+    try {
+      await navigator.share({ files: [file], title: subject, text: body });
+      toast(`Destinatario: ${ORD_EMAIL_TO.join(', ')} (copiato, incollalo nella mail)`, 6000);
+      return;
+    } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60e3);
+  toast(`PDF scaricato: allegalo alla mail per ${ORD_EMAIL_TO.join(', ')}`, 7000);
+  setTimeout(() => { window.location.href = `mailto:${ORD_EMAIL_TO.join(',')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body + '\n\n(PDF in allegato)')}`; }, 600);
 }
 async function inviaEmailOrdine(id) {
   if (VINE) return 'off';   // l'invio automatico è di Wine Alchemist: per Vinè si usa la mail precompilata
@@ -2179,9 +2230,10 @@ async function inviaEmailOrdine(id) {
     return msg;
   } catch (e) { return String(e.message || e); }
 }
-const ORD_EMAIL_TO = VINE ? [] : ['ordini@winealchemist.it', 'info@winealchemist.it'];   // Vinè: destinatario scelto da chi invia
+const ORD_EMAIL_TO = VINE ? ['vinesrls@gmail.com'] : ['ordini@winealchemist.it', 'info@winealchemist.it'];   // Vinè: indirizzo del listino ViNè
 const ORD_WHATSAPP = VINE ? '' : '393914175784'; // Fabio (solo Wine Alchemist)
 function mailOrdine(o, items, cli) {
+  if (VINE) return go(() => mailOrdineConPdf(o, items, cli));   // Vinè: mail con il PDF dell'ordine in allegato
   const text = testoOrdine(o, items, cli);
   const subject = `${tipoDoc(o)} ${o.numero} - ${cli.insegna || cli.ragione_sociale || ''}`;
   const url = `mailto:${ORD_EMAIL_TO.join(',')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}`;
@@ -2454,5 +2506,5 @@ if (document.readyState === 'loading') document.addEventListener('DOMContentLoad
 else start();
 
 return { sb, CFG, S, go, toast, paint, loading, svg, esc, eur, dmy, gg, ini, lbl, pill, kpi, rowLink, kv,
-         modal, addRoute, route, ensureClients, isAdmin, mine, canEdit, err };
+         modal, addRoute, route, ensureClients, isAdmin, mine, canEdit, err, pdfFileOrdine };
 })();
