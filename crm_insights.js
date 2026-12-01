@@ -90,7 +90,7 @@ const CrmInsights = (() => {
 
   // ---------- RPC ----------
   const rpc = async (sb, fn, args) => {
-    const { data, error } = await sb.schema('crm').rpc(fn, args);
+    const { data, error } = await sb.schema((window.WA_CONFIG && window.WA_CONFIG.schema) || 'crm').rpc(fn, args);
     if (error) throw error;
     return data;
   };
@@ -121,7 +121,7 @@ const CrmInsights = (() => {
     reorder:    (sb, giorni = 30, finestra = 90) => rpc(sb, 'reorder_suggestions', { p_giorni: giorni, p_finestra: finestra }),
     toRecall:   sb => rpc(sb, 'clients_to_recall', {}),
     orderHistory: async (sb, clientId) => {
-      const { data, error } = await sb.schema('crm').from('orders')
+      const { data, error } = await sb.schema((window.WA_CONFIG && window.WA_CONFIG.schema) || 'crm').from('orders')
         .select('id, numero, stato, totale, inviato_at, created_at, agent_id, order_items(wine_label, qty, prezzo_unitario, sconto_pct), order_log(da, a, at)')
         .eq('client_id', clientId)
         .order('created_at', { ascending: false });
